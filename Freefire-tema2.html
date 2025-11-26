@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Battle Drop — Sprites corrigido</title>
+  <style>
+    :root{--bg:#0b1020;--hud:#0f1724;--accent:#f59e0b}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Helvetica,Arial}
+    body{background:linear-gradient(180deg,#071022 0%, #081229 60%);display:flex;align-items:center;justify-content:center;color:#e6eef8}
+    #gameWrap{width:920px;max-width:98%;padding:12px;border-radius:12px}
+    canvas{display:block;width:100%;height:600px;border-radius:8px;background:#000}
+    header{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+    h1{font-size:16px;margin:0}
+    button{background:var(--accent);border:none;color:#051023;padding:8px 12px;border-radius:8px;font-weight:600;cursor:pointer}
+  </style>
+</head>
+<body>
+  <div id="gameWrap">
+    <header>
+      <h1>Battle Drop — Sprites corrigido</h1>
+      <div>
+        <button id="restartBtn">Reiniciar</button>
+      </div>
+    </header>
+
+    <canvas id="game" width="900" height="600"></canvas>
+    <p style="color:#bcd3ea;font-size:13px;margin-top:6px">WASD = mover • Clique = atirar • R = recarregar (recarrega instantâneo para teste)</p>
+  </div>
+
+<script>
+/*
+  Versão corrigida:
+  - Usa os arquivos carregados localmente (paths fornecidos)
+  - Garante carregamento antes de iniciar
+  - Inimigos têm HP e morrem quando atingidos
+  - Balas colidem com inimigos e somem ao acertar
+  - Player sprite rotaciona para mirar
+*/
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+let keys = {};
+let mouse = { x: W/2, y: H/2, down: false };
+let lastTime = performance.now();
+let enemies = [];
+let bullets = [];
+let particles = [];
+let score = 0;
+let gameOver = false;
+let spawnTimer = 0;
+let spawnInterval = 1200;
+
+// Player
+const player = { x: W/2, y: H/2, r: 24, speed: 220, hp: 100, maxHp: 100, lastShot:0, fireRate:140, ammo:999, reloading:false };
+
+// --- Sprites (usando os arquivos que você enviou) ---
+const spritePlayer = new Image();
+spritePlayer.src = "https://static.wikia.nocookie.net/garenafreefire/images/8/8f/Kelly_icon.png/revision/latest/scale-to-width-down/200?cb=20240901221347&path-prefix=pt-br";
+
+const spriteEnemy = new Image();
+spriteEnemy.src = "https://cdn-icons-png.flaticon.com/512/218/218153.png";
+
+const backgroundMap = new Image();
+backgroundMap.src = "https://s2-ge.glbimg.com/IuPPZgWieRHETeU5C6mFwFDJGJI=/0x0:984x782/984x0/smart/filters:strip_icc()/i.s3.glbimg.com/v1/AUTH_bc8228b6673f488aa253bbcb03c80ec5/internal_photos/bs/2020/9/K/pZIZOkThGAqjb10hx4sg/mapabermudafreefire.jpg";
+
+// espera carregar todas as imagens antes de começar
+let imgsToLoad = [spritePlayer, spriteEnemy, backgroundMap].length;
+[spritePlayer, spriteEnemy, backgroundMap].forEach(img=>{
+  img.onload = () => { imgsToLoad--; if(imgsToLoad===0) startGame(); };
+  img.onerror = () => { console.warn("Erro ao carregar imagem:", img.src); imgsToLoad--; if(imgsToLoad===0) startGame(); };
+});
+
+// Eventos
+window.addEventListener('mousemove', e => {
+  const rect = canvas.getBoundingClientRect();
+  mouse.x = (e.clientX - rect.left) * (canvas.width / rect.width);
+  mouse.y = (e.clientY - rect.top) * (canvas.height / rect.height);
+});
+window.addEventListener('mousedown', () => mouse.down = true);
+window.addEventListener('mouseup', () => mouse.down = false);
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if(e.key.toLowerCase() === 'r') { player.ammo = player.ammo + 30; } // reload simplificado
+});
+window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+document.getElementById('restartBtn').addEventListener('click', restart);
+
+function restart(){
+  enemies = []; bullets = []; particles = []; score = 0; gameOver = false;
+  player.x = W/2; player.y = H/2; player.hp = player.maxHp; player.lastShot = 0; spawnInterval = 1200;
+}
+
+// Utilitários
+function rand(min,max){ return Math.random()*(max-min)+min; }
+function distance(x1,y1,x2,y2){ const dx=x1-x2, dy=y1-y2; return Math.sqrt(dx*dx+dy*dy); }
+
+// spawn de inimigos com HP
+function spawnEnemy(){
+  const side = Math.floor(Math.random()*4);
+  let x,y;
+  if(side===0){ x = -40; y = rand(0,H); }
+  else if(side===1){ x = W+40; y = rand(0,H); }
+  else if(side===2){ x = rand(0,W); y = -40; }
+  else { x = rand(0,W); y = H+40; }
+  const baseHp = 30 + Math.floor(score/10);
+  enemies.push({ x, y, r:20, speed: 70 + Math.random()*60, hp: baseHp, maxHp: baseHp });
+}
+
+// tiro
+function shoot(){
+  const now = performance.now();
+  if(now - player.lastShot < player.fireRate) return;
+  if(player.ammo <= 0) return;
+  player.lastShot = now;
+  player.ammo -= 1;
+  const ang = Math.atan2(mouse.y - player.y, mouse.x - player.x);
+  const speed = 650;
+  bullets.push({ x: player.x + Math.cos(ang)*(player.r+8), y: player.y + Math.sin(ang)*(player.r+8), vx: Math.cos(ang)*speed, vy: Math.sin(ang)*speed, r:5, damage: 34, born: now, life: 1600 });
+}
+
+// atualiza partículas
+function spawnParticles(x,y,count, color){
+  for(let i=0;i<count;i++){
+    const a = rand(0,Math.PI*2), s = rand(40,260);
+    particles.push({ x,y, vx:Math.cos(a)*s, vy:Math.sin(a)*s, life: rand(300,900), born: performance.now(), r: rand(1,3), color });
+  }
+}
+
+// loop de atualização
+function update(dt){
+  if(gameOver) return;
+
+  // movimento do player
+  let vx=0, vy=0;
+  if(keys['w']||keys['arrowup']) vy -= 1;
+  if(keys['s']||keys['arrowdown']) vy += 1;
+  if(keys['a']||keys['arrowleft']) vx -= 1;
+  if(keys['d']||keys['arrowright']) vx += 1;
+  const len = Math.hypot(vx,vy);
+  if(len>0){ vx/=len; vy/=len; player.x += vx * player.speed * dt; player.y += vy * player.speed * dt; }
+  // clamp
+  player.x = Math.max(player.r, Math.min(W-player.r, player.x));
+  player.y = Math.max(player.r, Math.min(H-player.r, player.y));
+
+  // atirar
+  if(mouse.down) shoot();
+
+  // atualizar balas e removê-las quando fora da tela / tempo
+  bullets = bullets.filter(b => (performance.now() - b.born) < b.life && b.x > -50 && b.x < W+50 && b.y > -50 && b.y < H+50);
+  bullets.forEach(b => { b.x += b.vx * dt; b.y += b.vy * dt; });
+
+  // spawn dinâmico
+  spawnTimer += dt*1000;
+  if(spawnTimer >= spawnInterval){
+    spawnTimer = 0;
+    spawnEnemy();
+    if(spawnInterval > 500) spawnInterval -= Math.min(20, Math.floor(score/12));
+  }
+
+  // atualizar inimigos
+  for(let i = enemies.length-1; i >= 0; i--){
+    const e = enemies[i];
+    const ang = Math.atan2(player.y - e.y, player.x - e.x);
+    e.x += Math.cos(ang) * e.speed * dt;
+    e.y += Math.sin(ang) * e.speed * dt;
+
+    // colisão bala -> inimigo
+    for(let j = bullets.length-1; j >= 0; j--){
+      const b = bullets[j];
+      const d = distance(e.x, e.y, b.x, b.y);
+      if(d < e.r + b.r){
+        // acerto
+        e.hp -= b.damage;
+        bullets.splice(j,1);
+        spawnParticles(b.x, b.y, 8, 'rgba(255,200,120,0.95)');
+      }
+    }
+
+    // colisão inimigo -> jogador (dano por toque)
+    const dp = distance(e.x, e.y, player.x, player.y);
+    if(dp < e.r + player.r){
+      player.hp -= 30 * dt; // dano por segundo quando tocando
+      spawnParticles(player.x, player.y, 3, 'rgba(255,120,80,0.9)');
+    }
+
+    // morrer
+    if(e.hp <= 0){
+      spawnParticles(e.x, e.y, 18, 'rgba(255,80,80,0.95)');
+      score += 10;
+      enemies.splice(i,1);
+      // chance simples de gerar munição/medkit (mantive só visual aqui)
+      if(Math.random() < 0.25){
+        player.hp = Math.min(player.maxHp, player.hp + 12);
+        player.ammo = Math.min(999, player.ammo + 6);
+      }
+    }
+  }
+
+  // partículas
+  particles = particles.filter(p => (performance.now()-p.born) < p.life);
+  particles.forEach(p => {
+    const age = (performance.now()-p.born)/1000;
+    p.x += p.vx * dt * (1 - age*0.5);
+    p.y += p.vy * dt * (1 - age*0.5) + 30*dt*age;
+    p.vx *= 0.995; p.vy *= 0.995;
+  });
+
+  if(player.hp <= 0) gameOver = true;
+}
+
+// render
+function draw(){
+  // background (se carregou)
+  if(backgroundMap.complete) ctx.drawImage(backgroundMap, 0, 0, W, H);
+  else {
+    // fallback gradient
+    ctx.clearRect(0,0,W,H);
+    const grd = ctx.createLinearGradient(0,0,0,H);
+    grd.addColorStop(0,'#132733'); grd.addColorStop(1,'#071826');
+    ctx.fillStyle = grd; ctx.fillRect(0,0,W,H);
+  }
+
+  // balas
+  ctx.fillStyle = '#ffd37a';
+  bullets.forEach(b => { ctx.beginPath(); ctx.arc(b.x,b.y,b.r,0,Math.PI*2); ctx.fill(); });
+
+  // inimigos (sprite)
+  enemies.forEach(e => {
+    ctx.save();
+    ctx.translate(e.x, e.y);
+    // desenha sprite centralizado; redimensiona para caber (48x48)
+    if(spriteEnemy.complete) ctx.drawImage(spriteEnemy, -24, -24, 48, 48);
+    else {
+      ctx.beginPath(); ctx.arc(0,0,e.r,0,Math.PI*2); ctx.fillStyle = '#c14b4b'; ctx.fill();
+    }
+    // hp bar pequena
+    const hpRatio = Math.max(0, e.hp / e.maxHp);
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(-e.r, -e.r - 8, e.r*2, 5);
+    ctx.fillStyle = '#6ee7b7';
+    ctx.fillRect(-e.r, -e.r - 8, e.r*2 * hpRatio, 5);
+    ctx.restore();
+  });
+
+  // partículas
+  particles.forEach(p => {
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fillStyle = p.color; ctx.fill();
+  });
+
+  // player (sprite rotacionado)
+  ctx.save();
+  ctx.translate(player.x, player.y);
+  const angle = Math.atan2(mouse.y - player.y, mouse.x - player.x);
+  ctx.rotate(angle + Math.PI/2); // ajustar dependendo da orientação da imagem
+  if(spritePlayer.complete) ctx.drawImage(spritePlayer, -28, -28, 56, 56);
+  else {
+    ctx.beginPath(); ctx.arc(0,0,player.r,0,Math.PI*2); ctx.fillStyle = '#0ea5a4'; ctx.fill();
+  }
+  // mira
+  ctx.beginPath(); ctx.moveTo(Math.cos(angle)*(player.r+6), Math.sin(angle)*(player.r+6)); ctx.lineTo(Math.cos(angle)*(player.r+20), Math.sin(angle)*(player.r+20));
+  ctx.strokeStyle = 'rgba(255,255,255,0.95)'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.restore();
+
+  // HUD
+  ctx.fillStyle = 'rgba(2,6,23,0.7)';
+  ctx.fillRect(10,10,260,84);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '14px sans-serif';
+  ctx.fillText('HP: ' + Math.max(0, Math.round(player.hp)), 20, 32);
+  ctx.fillText('Munição: ' + Math.max(0, player.ammo), 20, 52);
+  ctx.fillText('Pontuação: ' + score, 20, 72);
+
+  // minimap simples
+  const mmW = 120, mmH = 70; const mmX = W - mmW - 10, mmY = 10;
+  ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fillRect(mmX, mmY, mmW, mmH);
+  ctx.fillStyle = '#0ea5a4'; ctx.fillRect(mmX + (player.x/W)*mmW - 3, mmY + (player.y/H)*mmH - 3, 6, 6);
+  enemies.forEach(e => { ctx.fillStyle = '#ff6b6b'; ctx.fillRect(mmX + (e.x/W)*mmW -2, mmY + (e.y/H)*mmH -2, 4, 4); });
+
+  // game over
+  if(gameOver){
+    ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0, H/2 - 60, W, 120);
+    ctx.fillStyle = '#fff'; ctx.font = '36px sans-serif'; ctx.textAlign='center'; ctx.fillText('Você morreu', W/2, H/2 - 6);
+    ctx.font = '18px sans-serif'; ctx.fillText('Pontuação final: ' + score + '  •  Clique em Reiniciar', W/2, H/2 + 28);
+    ctx.textAlign='start';
+  }
+}
+
+// loop principal
+function loop(now){
+  const dt = Math.min(0.04, (now - lastTime) / 1000);
+  lastTime = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+// inicia o jogo (após imagens carregarem)
+function startGame(){
+  lastTime = performance.now();
+  // spawn inicial de alguns inimigos para teste
+  for(let i=0;i<3;i++) spawnEnemy();
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
